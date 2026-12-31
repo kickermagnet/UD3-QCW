@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>UD3</title>
+<style>
+:root { --bg:#14171c; --panel:#1c2027; --line:#343b46; --text:#e4e8ee; --dim:#8f9aa8; --blue:#5aa9ff; --amber:#ffb340; --red:#e5383b; --green:#4cc38a; --field:#101318; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html,body { height:100%; margin:0; }
+body { display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,Roboto,sans-serif; user-select:none; -webkit-user-select:none; overflow:hidden; }
+header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; }
+#state { font-size:19px; font-weight:700; }
+main { flex:1; overflow-y:auto; padding:4px 16px 20px; }
+section[hidden] { display:none; }
+nav { display:flex; border-top:1px solid var(--line); }
+nav[hidden] { display:none; }
+nav button { flex:1; background:none; border:0; border-radius:0; border-top:2px solid transparent; color:var(--dim); min-height:48px; padding:0; }
+nav button[aria-selected=true] { color:var(--text); border-top-color:var(--blue); }
+button,input { font:inherit; color:inherit; }
+button { min-height:48px; padding:8px 14px; background:#2a303a; border:1px solid var(--line); border-radius:6px; touch-action:manipulation; }
+button:active { background:#3a4350; }
+button:disabled { color:#5b6470; background:#20252d; }
+button:focus-visible,input:focus-visible { outline:2px solid var(--blue); outline-offset:1px; }
+input { width:100%; min-height:48px; padding:8px 10px; background:var(--field); border:1px solid var(--line); border-radius:6px; user-select:text; -webkit-user-select:text; }
+#stop { min-height:76px; margin:0 12px 10px; background:var(--red); border:0; color:#fff; font-size:26px; font-weight:800; border-radius:10px; }
+#stop:disabled { background:#4a2325; color:#a58a8b; }
+.row { display:flex; gap:10px; margin:10px 0; align-items:center; }
+.row > * { flex:1; min-width:0; }
+.row > .fix { flex:0 0 58px; }
+.big { font-size:46px; font-weight:650; line-height:1.1; margin-top:4px; }
+.dim { color:var(--dim); }
+.bad { color:var(--red); }
+h2 { font-size:15px; font-weight:600; color:var(--dim); margin:22px 0 4px; }
+.value { text-align:center; font-size:20px; font-weight:600; }
+#arm { position:relative; overflow:hidden; min-height:60px; font-weight:700; width:100%; touch-action:none; }
+#arm i { position:absolute; inset:0 auto 0 0; width:0; background:var(--amber); opacity:.45; }
+#arm.holding i { width:100%; transition:width .7s linear; }
+#arm span { position:relative; }
+#arm.armed { background:var(--amber); color:#14171c; }
+#fire { min-height:64px; font-size:19px; font-weight:700; width:100%; }
+canvas { width:100%; height:280px; background:var(--field); border:1px solid var(--line); border-radius:6px; touch-action:none; display:block; }
+label { display:block; font-size:14px; color:var(--dim); }
+.setting { display:flex; justify-content:space-between; gap:12px; align-items:center; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:10px 0; }
+.setting small { display:block; color:var(--dim); }
+.setting b { font-size:18px; white-space:nowrap; }
+.setting b.unsaved { color:var(--amber); }
+#log { font:13px/1.45 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; -webkit-user-select:text; min-height:200px; }
+#toast { position:fixed; left:16px; right:16px; bottom:150px; background:#2d3440; border-left:4px solid var(--amber); padding:12px 14px; border-radius:6px; transition:opacity .2s; }
+#toast[hidden] { display:none; }
+dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:88%; max-width:420px; }
+dialog::backdrop { background:#000a; }
+.list button { width:100%; margin:4px 0; text-align:left; }
+</style>
+</head>
+<body>
+<header><div id="state" role="status">NOT CONNECTED</div><button id="disconnect" hidden>Disconnect</button></header>
+<main>
+<section id="tab-connect">
+  <h2>Paired Bluetooth devices</h2>
+  <p id="bt-message" class="dim"></p>
+  <div id="devices" class="list"></div>
+  <div class="row"><button id="refresh">Refresh</button><button id="bt-settings">Bluetooth settings</button></div>
+  <p class="dim">Pair the module in Android's Bluetooth settings first. Once connected, either volume key also works as the emergency stop, and leaving this app stops the coil.</p>
+</section>
+
+<section id="tab-fire" hidden>
+  <div class="big" id="bus">-- V</div>
+  <div id="bus-state" class="dim"></div>
+  <div class="row"><button class="fix" id="v-down" aria-label="10 volts less">-10</button><input id="vbus" class="value" inputmode="numeric" value="50" aria-label="Bus setpoint in volts"><button class="fix" id="v-up" aria-label="10 volts more">+10</button><button id="v-set">Set volts</button></div>
+  <div class="row"><button id="bus-on">Charger on</button><button id="bus-off">Charger off</button></div>
+  <button id="clear" hidden style="width:100%">Clear fault</button>
+  <div id="power" class="dim"></div>
+  <div class="row" style="margin-top:20px"><label>Rep rate (Hz)<input id="rep" class="value" inputmode="decimal" value="1.0"></label><label>Pulses per run (0 = no limit)<input id="count" class="value" inputmode="numeric" value="5"></label></div>
+  <div id="ramp-line" class="dim"></div>
+  <div class="row"><button id="arm"><i></i><span>Hold to arm</span></button></div>
+  <button id="fire">Fire one pulse</button>
+  <div class="row"><button id="run">Run</button><button id="halt">Stop pulsing</button></div>
+  <div id="pulses" class="dim"></div>
+</section>
+
+<section id="tab-ramp" hidden>
+  <canvas id="plot" aria-label="Ramp editor"></canvas>
+  <div id="point-row" class="row"><label>Time (mS)<input id="p-ms" class="value" inputmode="decimal"></label><label>Drive (%)<input id="p-pct" class="value" inputmode="decimal"></label></div>
+  <div class="row"><button id="p-add">Add point</button><button id="p-del">Delete point</button></div>
+  <div id="ramp-info" class="dim"></div>
+  <button id="send" style="width:100%;margin-top:10px">Send to UD3</button>
+  <h2>Make a new ramp</h2>
+  <div class="row"><label>Start %<input id="g-start" inputmode="numeric" value="10"></label><label>End %<input id="g-end" inputmode="numeric" value="80"></label><label>Curve<input id="g-curve" inputmode="decimal" value="1"></label></div>
+  <div class="row"><label>Rise mS<input id="g-rise" inputmode="decimal" value="12"></label><label>Hold mS<input id="g-hold" inputmode="decimal" value="0"></label><button id="g-make" style="align-self:end">Make</button></div>
+  <h2>Saved ramps</h2>
+  <div id="presets" class="list"></div>
+  <button id="preset-save" style="width:100%">Save this ramp</button>
+</section>
+
+<section id="tab-setup" hidden>
+  <p class="dim">Tap a setting to change it. The coil has to be disarmed. Amber values are not in the eeprom yet.</p>
+  <div id="settings"></div>
+  <button id="save" style="width:100%;margin-top:16px">Save to eeprom</button>
+</section>
+
+<section id="tab-console" hidden>
+  <form id="cmd-form" class="row"><input id="cmd" placeholder="Command, for example: status" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"><button style="flex:0 0 80px">Send</button></form>
+  <div id="log"></div>
+</section>
+</main>
+<div id="toast" role="alert" hidden></div>
+<button id="stop" disabled>STOP</button>
+<nav id="nav" role="tablist" hidden><button data-tab="fire">Fire</button><button data-tab="ramp">Ramp</button><button data-tab="setup">Setup</button><button data-tab="console">Console</button></nav>
+<dialog id="ask"><form method="dialog"><p id="ask-title"></p><input id="ask-input" autocomplete="off"><div class="row"><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="ask-ok">OK</button></div></form></dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const TICK_MS = 0.1, MAX_POINTS = 1000, MAX_MS = 100;
+const FIELDS = ["ms","bus_v","batt_v","batt_ca","power_w","temp1","temp2","bus_status","bus_command","bus_fault","uvlo_ok","armed","running","pulses","limited","vbus_set","sat_point","bus_start","bus_end","soft_point","i_peak","start_len","start_result"];
+const BUS_STATUS = ["off","charging","ready","temp 1 fault","temp 2 fault","temp 3 fault","battery high","battery low"];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ---- protocol, the same as ud3_link.py on the PC ---- */
+function crc8(text) {
+  let crc = 0;
+  for (let i = 0; i < text.length; i++) {
+    crc ^= text.charCodeAt(i);
+    for (let b = 0; b < 8; b++) crc = crc & 0x80 ? ((crc << 1) ^ 0x07) & 0xFF : (crc << 1) & 0xFF;
+  }
+  return crc.toString(16).toUpperCase().padStart(2, "0");
+}
+function crc16(data) {
+  let crc = 0xFFFF;
+  for (const byte of data) {
+    crc ^= byte << 8;
+    for (let b = 0; b < 8; b++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+class Refused extends Error {}
+
+const link = {
+  open: false, strict: false, pending: "", replies: [], wake: null, chain: Promise.resolve(), generation: 0,
+  reset() { this.open = false; this.strict = false; this.pending = ""; this.replies = []; this.generation++; this.chain = Promise.resolve(); if (this.wake) this.wake(); },
+  receive(text) {
+    const lines = (this.pending + text).split("\n");
+    this.pending = lines.pop();
+    for (const l of lines) this.line(l.replace(/\r/g, ""));
+  },
+  line(text) {
+    const star = text.lastIndexOf("*");
+    if (star >= 0) {
+      if (text.slice(star + 1) !== crc8(text.slice(0, star))) return;
+      text = text.slice(0, star);
+    } else if (this.strict) return;
+    if (text.startsWith("T,")) {
+      const v = text.slice(2).split(",").map(Number);
+      if (star >= 0 && v.length >= 16) onTelemetry(Object.fromEntries(FIELDS.map((f, i) => [f, v[i]])));
+    } else if (text.startsWith("! ")) { log("< " + text); toast("UD3: " + text.slice(2)); }
+    else if (text) { log("< " + text); this.replies.push(text); if (this.wake) this.wake(); }
+  },
+  /* One command at a time. Resolves to {text, lines}, throws Refused if the UD3 says no. */
+  ask(command, timeout = 1200) {
+    const generation = this.generation;
+    const job = this.chain.then(() => this.transact(command, timeout, generation));
+    this.chain = job.catch(() => {});
+    return job;
+  },
+  async transact(command, timeout, generation) {
+    const word = command.split(" ")[0];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!this.open) throw new Refused("Not connected");
+      if (generation !== this.generation) throw new Refused("Cancelled by the stop");
+      this.replies.length = 0;
+      log("> " + command);
+      UD3.send(command + "*" + crc8(command) + "\r");
+      const lines = [], end = Date.now() + timeout;
+      let done = null;
+      while (!done) {
+        if (!this.replies.length) {
+          const left = end - Date.now();
+          if (left <= 0) throw new Refused(word + ": no answer");
+          await new Promise(r => { this.wake = r; setTimeout(r, left); });
+          this.wake = null;
+          if (!this.open) throw new Refused("Not connected");
+          continue;
+        }
+        const l = this.replies.shift(), m = /^(ok|err)(?: (.*))?$/.exec(l);
+        if (m) done = { ok: m[1] === "ok", text: m[2] || "" }; else lines.push(l);
+      }
+      if (done.ok) return { text: done.text, lines };
+      // these mean it arrived damaged and was not carried out, so it is safe to repeat
+      if (!["checksum", "line noise", "line too long"].includes(done.text)) throw new Refused(word + ": " + done.text);
+    }
+    throw new Refused(word + ": too much noise on the link");
+  },
+  estop() { this.generation++; if (this.open) UD3.estop(); }
+};
+// Sign of life. The UD3 stops pulsing after 1 second without it, and turns the charger off after 3.
+setInterval(() => { if (link.open) UD3.send(" "); }, 100);
+
+/* ---- state ---- */
+let telemetry = null, telemetryAt = 0, settings = {}, sentRamp = "", connecting = false, selected = 0, vbusMax = 400;
+let points = load("ramp", [[0, 10], [12, 80]]);
+function load(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; } }
+function store(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+
+const logLines = [];
+function log(text) {
+  logLines.unshift(text);
+  logLines.length = Math.min(logLines.length, 300);
+  if (!$("tab-console").hidden) $("log").textContent = logLines.join("\n");
+}
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text; $("toast").hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3500);
+}
+/* Runs an action, shows why if it didn't work. */
+async function attempt(action) { try { return await action(); } catch (e) { toast(e.message); return null; } }
+const on = (id, action) => $(id).addEventListener("click", () => attempt(action));
+
+function showTab(name) {
+  for (const s of document.querySelectorAll("main section")) s.hidden = s.id !== "tab-" + name;
+  for (const b of $("nav").children) b.setAttribute("aria-selected", b.dataset.tab === name);
+  document.querySelector("main").scrollTop = 0;
+  if (name === "ramp") draw();
+  if (name === "console") $("log").textContent = logLines.join("\n");
+}
+
+/* ---- connection ---- */
+function listDevices() {
+  const r = JSON.parse(UD3.devices()), box = $("devices");
+  box.textContent = "";
+  $("bt-message").textContent = { permission: "This app needs permission to use Bluetooth.", off: "Bluetooth is switched off.", none: "This phone has no Bluetooth." }[r.state] || (r.devices.length ? "" : "Nothing is paired yet.");
+  if (r.state === "permission") {
+    const b = document.createElement("button"); b.textContent = "Allow Bluetooth"; b.onclick = () => UD3.askPermission(); box.append(b);
+  }
+  const last = load("last", "");
+  r.devices.sort((a, b) => (b.address === last) - (a.address === last));
+  for (const d of r.devices) {
+    const b = document.createElement("button");
+    b.textContent = d.name; b.disabled = connecting;
+    b.onclick = () => { connecting = d.name; store("last", d.address); render(); listDevices(); UD3.connect(d.address); };
+    box.append(b);
+  }
+}
+window.ud3Bt = (type, data) => {
+  if (type === "data") link.receive(data);
+  else if (type === "open") attempt(start);
+  else if (type === "permission") listDevices();
+  else if (type === "estop") { link.generation++; toast("Stop sent"); }
+  else if (type === "closed") closed(data);
+};
+async function start() {
+  link.reset(); link.open = true;
+  try {
+    UD3.estop();        // start from a known state: disarmed, charger off
+    await sleep(300);
+    for (let i = 0; ; i++) {
+      try { await link.ask("echo 0", 700); break; } catch (e) {
+        if (i === 2) throw new Refused("Connected, but the UD3 does not answer. Check the module's settings: 115200 baud, no parity.");
+      }
+    }
+    link.strict = true;
+    const version = await link.ask("ver"), max = /vbus_max=(\d+)/.exec(version.text);
+    if (max) vbusMax = +max[1];
+    $("vbus").value = parseInt((await link.ask("vbus")).text, 10);
+    await readSettings();
+    await sendRep();
+    await link.ask("telem 200");
+  } catch (e) { UD3.close(); throw e; }
+  connecting = false; sentRamp = ""; telemetryAt = Date.now();
+  $("nav").hidden = false; $("disconnect").hidden = false;
+  showTab("fire"); render();
+}
+function closed(reason) {
+  const was = link.open && !connecting;
+  link.reset(); telemetry = null; connecting = false;
+  $("nav").hidden = true; $("disconnect").hidden = true;
+  showTab("connect"); listDevices(); render();
+  if (reason) toast(was ? "Connection lost. The UD3 stops pulsing after 1 second and turns the charger off after 3." : "Could not connect: " + reason);
+}
+on("disconnect", async () => { link.estop(); await sleep(150); UD3.send("echo 1\r"); UD3.close(); });
+on("refresh", listDevices);
+on("bt-settings", () => UD3.openBluetoothSettings());
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !link.open) listDevices(); });
+
+/* ---- fire tab ---- */
+function number(id, low, high, name) {
+  const v = Number($(id).value.trim().replace(",", "."));
+  if ($(id).value.trim() === "" || !(v >= low && v <= high)) throw new Refused(`${name} has to be ${low} to ${high}`);
+  return v;
+}
+const stepVolts = d => { $("vbus").value = Math.min(vbusMax, Math.max(20, (parseInt($("vbus").value, 10) || 50) + d)); };
+on("v-down", () => stepVolts(-10));
+on("v-up", () => stepVolts(10));
+on("v-set", async () => {
+  const r = await link.ask("vbus " + Math.round(number("vbus", 20, vbusMax, "Voltage")));
+  const note = /\((.*)\)/.exec(r.text);
+  toast(note ? note[1] : `Setpoint is ${r.text} V`);
+});
+on("bus-on", () => link.ask("bus on"));
+on("bus-off", () => link.ask("bus off"));
+on("clear", () => link.ask("clear"));
+async function sendRep() { await link.ask("rep " + number("rep", 0.1, 100, "Rep rate").toFixed(1)); renderRamp(); }
+$("rep").addEventListener("change", () => attempt(sendRep));
+on("fire", () => fire("fire"));
+on("run", () => { const n = Math.round(number("count", 0, 65535, "Pulses per run")); return fire(n ? "run " + n : "run"); });
+on("halt", () => link.ask("stop"));
+async function fire(command) { await sendRep(); await sendRamp(); await link.ask(command); }
+
+let holdTimer;
+const armButton = $("arm");
+const holdEnd = () => { clearTimeout(holdTimer); armButton.classList.remove("holding"); };
+armButton.addEventListener("pointerdown", () => {
+  if (armButton.disabled) return;
+  if (telemetry && telemetry.armed) { attempt(() => link.ask("disarm")); return; }
+  armButton.classList.add("holding");
+  holdTimer = setTimeout(() => { holdEnd(); attempt(() => link.ask("arm")); }, 700);
+});
+for (const e of ["pointerup", "pointercancel", "pointerleave"]) armButton.addEventListener(e, holdEnd);
+// pointerdown, not click: it counts the moment the finger lands
+$("stop").addEventListener("pointerdown", () => { link.estop(); toast("Stop sent"); });
+
+function onTelemetry(t) { telemetry = t; telemetryAt = Date.now(); render(); }
+setInterval(() => { if (link.open && !connecting) render(); }, 500);
+
+function render() {
+  const t = telemetry, up = link.open && !connecting, lost = up && Date.now() - telemetryAt > 1500;
+  let text = "NOT CONNECTED", color = "var(--dim)";
+  if (connecting) text = "CONNECTING...";
+  else if (lost) [text, color] = ["NO SIGNAL FROM UD3", "var(--red)"];
+  else if (up && t) {
+    if (t.bus_command === 2 || !t.uvlo_ok) [text, color] = ["FAULT", "var(--red)"];
+    else if (t.running) [text, color] = ["FIRING", "var(--red)"];
+    else if (t.armed) [text, color] = ["ARMED", "var(--amber)"];
+    else if (t.bus_v > 60) [text, color] = ["DISARMED, BUS IS LIVE", "var(--amber)"];
+    else [text, color] = ["DISARMED", "var(--green)"];
+  }
+  $("state").textContent = text; $("state").style.color = color;
+  $("stop").disabled = !up;
+  const ok = up && !lost && t, armed = ok && t.armed, running = ok && t.running;
+  armButton.disabled = !ok; $("fire").disabled = $("run").disabled = !armed || running; $("halt").disabled = !running;
+  for (const id of ["v-set", "bus-on", "bus-off", "send"]) $(id).disabled = !ok;
+  $("save").disabled = !ok || armed;
+  armButton.classList.toggle("armed", !!armed);
+  armButton.querySelector("span").textContent = armed ? "ARMED, tap to disarm" : "Hold to arm";
+  if (!t) return;
+  $("bus").textContent = t.bus_v + " V";
+  const scheme = settings.ps_scheme ? settings.ps_scheme.value : 1, fault = t.bus_command === 2;
+  $("bus-state").textContent = fault ? "FAULT: " + (BUS_STATUS[t.bus_fault] || "?") : !t.uvlo_ok ? "Gate drive supply is too low"
+    : scheme !== 1 && scheme !== 3 ? "Setpoint is not used: ps_scheme is not 1 (SLR boost)" : `Charger ${BUS_STATUS[t.bus_status] || "?"}, setpoint ${t.vbus_set} V`;
+  $("bus-state").className = fault || !t.uvlo_ok ? "bad" : "dim";
+  $("clear").hidden = !fault;
+  $("power").textContent = `Battery ${t.batt_v} V, ${(t.batt_ca / 100).toFixed(1)} A, ${t.power_w} W. Temperature ${t.temp1} C, ${t.temp2} C`;
+  $("pulses").textContent = `${t.pulses} pulses since boot, ${t.limited} cut short by the limiter` +
+    (t.pulses && t.bus_end !== undefined ? `. Last pulse: bus ${(t.bus_start / 10).toFixed(1)} to ${(t.bus_end / 10).toFixed(1)} V` +
+      (t.sat_point ? `, too low for the ramp from ${((t.sat_point - 1) * TICK_MS).toFixed(1)} mS` : "") : "") +
+    (t.pulses && t.i_peak !== undefined ? `. Peak ${(t.i_peak / 10).toFixed(0)} A` +
+      (t.soft_point ? `, held back from ${((t.soft_point - 1) * TICK_MS).toFixed(1)} mS` : "") : "") +
+    (t.pulses && t.start_result ? [, `. Spark after ${(t.start_len * TICK_MS).toFixed(1)} mS`, `. No spark seen in ${(t.start_len * TICK_MS).toFixed(1)} mS`,
+      ". Lost sync with the current, pulse ended"][t.start_result] || "" : "");
+}
+
+/* ---- ramp ---- */
+function rampBytes() {
+  const n = Math.round(points[points.length - 1][0] / TICK_MS), out = [];
+  if (n < 1 || n > MAX_POINTS) throw new Refused(`A ramp has to be 0.1 to ${MAX_MS} mS long`);
+  for (let i = 0, s = 0; i < n; i++) {
+    const t = i * TICK_MS;
+    while (s < points.length - 2 && t >= points[s + 1][0]) s++;
+    const [t0, v0] = points[s], [t1, v1] = points[s + 1];
+    out.push(Math.max(1, Math.min(255, Math.round((t1 <= t0 ? v1 : v0 + (v1 - v0) * (t - t0) / (t1 - t0)) * 2.55))));
+  }
+  return out;
+}
+async function sendRamp() {
+  const ramp = rampBytes(), key = ramp.join();
+  if (key === sentRamp) return;
+  sentRamp = "";
+  for (let i = 0; i < ramp.length; i += 40)
+    await link.ask(`rl ${i} ` + ramp.slice(i, i + 40).map(v => v.toString(16).toUpperCase().padStart(2, "0")).join(""));
+  await link.ask(`rc ${ramp.length} ${crc16(ramp)}`);
+  sentRamp = key; renderRamp();
+}
+on("send", async () => { await sendRamp(); toast("Ramp is in the UD3"); });
+
+const canvas = $("plot"), pad = { l: 40, r: 16, t: 14, b: 28 };
+let scaleMs = 13;
+const px = ms => pad.l + ms / scaleMs * (canvas.clientWidth - pad.l - pad.r);
+const py = pct => pad.t + (1 - pct / 100) * (canvas.clientHeight - pad.t - pad.b);
+function draw() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, dpr = devicePixelRatio || 1;
+  if (!w) return;
+  if (dragging === null) scaleMs = points[points.length - 1][0] * 1.08;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const g = canvas.getContext("2d"); g.scale(dpr, dpr);
+  g.font = "12px system-ui"; g.fillStyle = "#8f9aa8"; g.strokeStyle = "#2a303a"; g.lineWidth = 1;
+  g.textAlign = "right"; g.textBaseline = "middle";
+  for (let p = 0; p <= 100; p += 25) { g.beginPath(); g.moveTo(pad.l, py(p)); g.lineTo(w - pad.r, py(p)); g.stroke(); g.fillText(p + "%", pad.l - 6, py(p)); }
+  const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].find(s => scaleMs / s <= 7) || 20;
+  g.textAlign = "center"; g.textBaseline = "top";
+  for (let m = 0; m <= scaleMs; m += step) { g.beginPath(); g.moveTo(px(m), pad.t); g.lineTo(px(m), h - pad.b); g.stroke(); g.fillText(+m.toFixed(1), px(m), h - pad.b + 7); }
+  g.beginPath(); points.forEach(([m, p], i) => i ? g.lineTo(px(m), py(p)) : g.moveTo(px(m), py(p)));
+  g.strokeStyle = "#5aa9ff"; g.lineWidth = 2.5; g.stroke();
+  g.lineTo(px(points[points.length - 1][0]), py(0)); g.lineTo(px(0), py(0)); g.closePath(); g.fillStyle = "rgba(90,169,255,.16)"; g.fill();
+  points.forEach(([m, p], i) => { g.beginPath(); g.arc(px(m), py(p), i === selected ? 11 : 8, 0, 7); g.fillStyle = i === selected ? "#ffb340" : "#5aa9ff"; g.fill(); });
+  if (document.activeElement !== $("p-ms")) $("p-ms").value = points[selected][0].toFixed(1);
+  if (document.activeElement !== $("p-pct")) $("p-pct").value = points[selected][1].toFixed(0);
+  $("p-ms").disabled = selected === 0; $("p-del").disabled = selected === 0 || points.length < 3;
+}
+function movePoint(i, ms, pct) {
+  const low = i ? points[i - 1][0] + TICK_MS : 0, high = i === 0 ? 0 : i + 1 < points.length ? points[i + 1][0] - TICK_MS : MAX_MS;
+  points[i] = [+Math.min(Math.max(ms, low), high).toFixed(1), Math.round(Math.min(Math.max(pct, 0), 100))];
+  rampChanged();
+}
+function rampChanged() { store("ramp", points); selected = Math.min(selected, points.length - 1); draw(); renderRamp(); }
+let dragging = null;
+canvas.addEventListener("pointerdown", e => {
+  const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = 32, hit = null;
+  points.forEach(([m, p], i) => { const d = Math.hypot(px(m) - x, py(p) - y); if (d < best) { best = d; hit = i; } });
+  if (hit !== null) { selected = dragging = hit; canvas.setPointerCapture(e.pointerId); draw(); }
+});
+canvas.addEventListener("pointermove", e => {
+  if (dragging === null) return;
+  const r = canvas.getBoundingClientRect();
+  movePoint(dragging, (e.clientX - r.left - pad.l) / (canvas.clientWidth - pad.l - pad.r) * scaleMs,
+    (1 - (e.clientY - r.top - pad.t) / (canvas.clientHeight - pad.t - pad.b)) * 100);
+});
+for (const e of ["pointerup", "pointercancel"]) canvas.addEventListener(e, () => { dragging = null; draw(); });
+addEventListener("resize", draw);
+for (const id of ["p-ms", "p-pct"]) $(id).addEventListener("change", () => attempt(() => {
+  movePoint(selected, selected ? number("p-ms", 0, MAX_MS, "Time") : 0, number("p-pct", 0, 100, "Drive")); $(id).blur(); draw();
+}));
+on("p-add", () => {
+  const i = Math.min(selected, points.length - 2), a = points[i], b = points[i + 1];
+  if (b[0] - a[0] < 0.2) throw new Refused("No room between these points");
+  points.splice(i + 1, 0, [+((a[0] + b[0]) / 2).toFixed(1), Math.round((a[1] + b[1]) / 2)]);
+  selected = i + 1; rampChanged();
+});
+on("p-del", () => { points.splice(selected, 1); selected--; rampChanged(); });
+on("g-make", () => {
+  const s = number("g-start", 0, 100, "Start"), e = number("g-end", 0, 100, "End"), c = number("g-curve", 0.2, 5, "Curve");
+  const rise = number("g-rise", 0.5, MAX_MS, "Rise"), hold = number("g-hold", 0, MAX_MS, "Hold");
+  if (rise + hold > MAX_MS) throw new Refused(`Rise and hold together can be ${MAX_MS} mS at most`);
+  const steps = c === 1 ? 1 : 8;
+  points = Array.from({ length: steps + 1 }, (_, i) => [+(rise * i / steps).toFixed(1), Math.round(s + (e - s) * (i / steps) ** c)]);
+  if (hold) points.push([+(rise + hold).toFixed(1), Math.round(e)]);
+  selected = 0; rampChanged();
+});
+function renderRamp() {
+  const ms = points[points.length - 1][0], rep = Number($("rep").value.replace(",", ".")) || 0, duty = ms * rep / 10;
+  let text = `${ms.toFixed(1)} mS, ${points[0][1]} to ${points[points.length - 1][1]}%, ${duty.toFixed(1)}% duty at ${rep} Hz`, bad = false;
+  if (settings.max_qcw_duty) {
+    const maxDuty = settings.max_qcw_duty.value / 10, maxMs = settings.max_qcw_pw.value / 100;
+    text += ` (limits ${maxMs.toFixed(0)} mS, ${maxDuty.toFixed(0)}%)`; bad = ms >= maxMs || duty >= maxDuty;
+  }
+  if (settings.ramp_vmax) text += `. 100% is ${settings.ramp_vmax.value} V (ramp_vmax)`;
+  let sent = false; try { sent = rampBytes().join() === sentRamp; } catch (e) {}
+  for (const id of ["ramp-info", "ramp-line"]) { $(id).textContent = text + (sent ? ". In the UD3" : ". Not sent yet"); $(id).className = bad ? "bad" : "dim"; }
+}
+function renderPresets() {
+  const all = load("presets", {}), box = $("presets"); box.textContent = "";
+  for (const name of Object.keys(all).sort()) {
+    const row = document.createElement("div"), open = document.createElement("button"), del = document.createElement("button");
+    row.className = "row"; row.style.margin = "0"; open.textContent = name; del.textContent = "Delete"; del.style.flex = "0 0 90px"; del.style.textAlign = "center";
+    open.onclick = () => { points = all[name].map(p => [...p]); selected = 0; rampChanged(); toast(`${name} loaded`); };
+    del.onclick = () => { delete all[name]; store("presets", all); renderPresets(); };
+    row.append(open, del); box.append(row);
+  }
+}
+on("preset-save", async () => {
+  const name = await ask("Name for this ramp", "");
+  if (name) { const all = load("presets", {}); all[name] = points; store("presets", all); renderPresets(); }
+});
+
+/* ---- settings and console ---- */
+function ask(title, value, mode = "text") {
+  $("ask-title").textContent = title; $("ask-input").value = value; $("ask-input").inputMode = mode;
+  $("ask").returnValue = "cancel"; $("ask").showModal(); $("ask-input").select();
+  return new Promise(r => { $("ask").onclose = () => r($("ask").returnValue === "ok" ? $("ask-input").value.trim() : ""); });
+}
+$("ask-input").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("ask-ok").click(); } });
+async function readSettings() {
+  const reply = await link.ask("get", 3000);
+  settings = {}; $("settings").textContent = "";
+  for (const l of reply.lines) {
+    const p = l.split(",");
+    if (p[0] !== "P" || p.length < 7) continue;
+    const name = p[1], s = settings[name] = { value: +p[2], low: +p[3], high: +p[4], saved: p[5] === "saved", help: p.slice(6).join(",") };
+    const b = document.createElement("button"), left = document.createElement("span"), small = document.createElement("small"), v = document.createElement("b");
+    b.className = "setting"; left.textContent = name; small.textContent = s.help; v.textContent = s.value; v.className = s.saved ? "" : "unsaved";
+    left.append(small); b.append(left, v);
+    b.onclick = () => attempt(async () => {
+      const typed = await ask(`${name}, ${s.low} to ${s.high}. ${s.help}`, s.value, "numeric");
+      if (typed === "") return;
+      if (!/^\d+$/.test(typed)) throw new Refused("Whole numbers only");
+      await link.ask(`set ${name} ${typed}`); await readSettings();
+    });
+    $("settings").append(b);
+  }
+  renderRamp();
+}
+on("save", async () => { await link.ask("save", 10000); await readSettings(); toast("Saved"); });
+$("cmd-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const c = $("cmd").value.trim(), word = c.split(/\s+/)[0]; $("cmd").value = "";
+  if (!c) return;
+  attempt(async () => {
+    if (!/^[\x20-\x7e]*$/.test(c)) throw new Refused("Plain ASCII only");
+    if (["echo", "telem", "legacy", "reboot"].includes(word)) throw new Refused(`'${word}' would break this connection`);
+    if (["ramp", "rl", "rc"].includes(word)) sentRamp = "";
+    await link.ask(c, 5000);
+    if (["set", "save"].includes(word)) await readSettings();
+  });
+});
+for (const b of $("nav").children) b.onclick = () => showTab(b.dataset.tab);
+
+renderPresets(); renderRamp(); listDevices(); render();
+</script>
+</body>
+</html>

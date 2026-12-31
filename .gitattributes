@@ -1,0 +1,11 @@
+* text=auto
+# PSoC Creator reads and writes these itself: keep them byte for byte
+*.cywrk -text
+*.cyprj -text
+*.cydwr -text
+*.cysch binary
+*.bat text eol=crlf
+*.sh text eol=lf
+*.png binary
+*.apk binary
+*.kicad_* -text

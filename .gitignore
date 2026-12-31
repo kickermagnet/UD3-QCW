@@ -1,0 +1,38 @@
+# PSoC Creator: everything it makes again on a build
+codegentemp/
+Generated_Source/
+CortexM3/
+Export/
+*.cycdx
+*.cyfit
+*.rpt
+*.svd
+*.log
+*_timing.html
+dfb.v2
+# window layout and paths of one user
+*.cywrk.*
+*.cyprj.*
+
+# GUI
+venv/
+__pycache__/
+UD3_GUI/ud3_config.json
+
+# Phone app. The keystore is a private key: whoever has it can sign an "update" of the app
+*.keystore
+*.idsig
+UD3_Android/build/
+
+# Copies from before this was a repository
+backup_*/
+Claude outputs/
+
+# KiCad: window state, local history, lock and backup files
+.history/
+*.kicad_prl
+*-backups/
+*.lck
+~*
+_autosave-*
+fp-info-cache
