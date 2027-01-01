@@ -180,6 +180,10 @@ void get_configuration(void)
 	config.comm_mode = regpointer[SET_COMM_MODE<<4];
 	if((config.comm_mode != COMM_MODE_CONSOLE)&&(config.comm_mode != COMM_MODE_LEGACY))	config.comm_mode = defconfig.comm_mode;
 	
+	config.min_freq = regpointer[SET_MIN_FREQ<<4];
+	config.min_freq |= regpointer[(SET_MIN_FREQ<<4)+1]<<8;
+	if(config.min_freq > MIN_FREQ_MAX)	config.min_freq	= defconfig.min_freq;	//never written. 0 is a valid setting: off
+	
     //now get the stored ID
     uint16 regindex;
     for(eeindex = 0; eeindex < NUM_ID_DATABYTE; eeindex++)
@@ -232,6 +236,7 @@ void store_configuration(void)
 	store_setting(SET_LOW_LEAD, config.low_lead);
 	store_setting(SET_MIN_ON, config.min_on);
 	store_setting(SET_COMM_MODE, config.comm_mode);
+	store_setting(SET_MIN_FREQ, config.min_freq);
 }
 
 

@@ -7,7 +7,7 @@
 
 #include <cytypes.h>
 
-#define UD3_FW_VERSION      "4.8"
+#define UD3_FW_VERSION      "4.12"
 
 void console_init(void);
 void console_service(void);                     //call from the main loop

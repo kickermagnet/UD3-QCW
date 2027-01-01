@@ -60,6 +60,7 @@
 #define SET_START_MISS      0x2C
 #define SET_LOW_LEAD        0x2D
 #define SET_MIN_ON          0x2E
+#define SET_MIN_FREQ        0x2F
 #define SET_SLR_FSWITCH		0x19
 #define SET_SLR_VBUS		0x20
 #define SET_PSSCHEME		0x21

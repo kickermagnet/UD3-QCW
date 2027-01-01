@@ -248,6 +248,7 @@ static const param_type params_table[] =
     {"max_tr_current",  &config.max_tr_current, 2, SET_MAX_TR_CURRENT,  APPLY_DRIVE,   1,   5000,  "A, DRSSTC mode"},
     {"min_tr_current",  &config.min_tr_current, 1, SET_MIN_TR_CURRENT,  APPLY_DRIVE,   1,   255,   "A, DRSSTC mode"},
     {"max_tr_duty",     &config.max_tr_duty,    2, SET_MAX_TR_DUTY,     APPLY_DRIVE,   1,   500,   "x0.1%, DRSSTC mode"},
+    {"min_freq",        &config.min_freq,       2, SET_MIN_FREQ,        APPLY_NONE,    0,   MIN_FREQ_MAX, "x0.1kHz, end the pulse when the frequency drops below this. 0 = off"},
     {"comm_mode",       &config.comm_mode,      1, SET_COMM_MODE,       APPLY_NONE,    1,   2,     "at boot: 1 console, 2 binary"},
 };
 #define NUM_PARAMS (sizeof(params_table)/sizeof(params_table[0]))
@@ -386,6 +387,8 @@ static void print_telemetry(void)
     put_field(",", qcw.i_peak);
     put_field(",", qcw.start_len);
     put_field(",", qcw.start_result);
+    put_field(",", qcw.freq_point);
+    put_field(",", qcw.freq_low);
     end_line();
 }
 
@@ -407,7 +410,7 @@ static void cmd_help(void)
         "run [n]              n pulses, or until stopped. Hold the space bar to",
         "                     keep it going: it stops after 1S without a character",
         "stop                 stop pulsing, stay armed",
-        "log                  current and drive during the last pulse, for the GUI",
+        "log [first count]    current and drive during the last pulse, for the GUI",
         "get [name]           settings: P,name,value,min,max,saved,help",
         "set name value       change a setting (disarmed only)",
         "save                 keep the settings through a reboot",
@@ -489,6 +492,19 @@ static void cmd_status(void)
             put_str(" mS");
         }
         end_line();
+        if(qcw.freq_low)
+        {
+            put_str("freq     lowest ");
+            put_tenths(qcw.freq_low);
+            put_str(" kHz");
+            if(qcw.freq_point)
+            {
+                put_str(", pulse ended by min_freq at ");
+                put_tenths(qcw.freq_point - 1);
+                put_str(" mS");
+            }
+            end_line();
+        }
     }
     put_line("ok");
 }
@@ -560,6 +576,12 @@ static uint8 lead_time_ok(void)
     return (config.lead_time < (5000000u/config.start_freq));
 }
 
+//The feedback timer can't measure a half period longer than a whole one of start_freq, so stay well away from that
+static uint8 min_freq_ok(void)
+{
+    return ((config.min_freq == 0) || (((uint32)config.min_freq*20u) >= ((uint32)config.start_freq*11u)));
+}
+
 static void cmd_set(uint8 argc, char **argv)
 {
     uint8 i;
@@ -604,6 +626,13 @@ static void cmd_set(uint8 argc, char **argv)
     {
         param_write(p, old);
         put_line("err lead_time must be under half a cycle of start_freq");
+        return;
+    }
+    if((p->ptr == &config.min_freq) && !min_freq_ok())
+    {
+        param_write(p, old);
+        put_field("err min_freq has to be 0 or at least ", ((uint32)config.start_freq*11u + 19u)/20u);
+        put_line(" with this start_freq");
         return;
     }
     if(p->apply == APPLY_DRIVE)
@@ -790,8 +819,12 @@ static void cmd_bootload(void)
 }
 
 /* log : the last pulse. D,offset,hex lines with 5 digits per 100uS: 3 for the current in 0.1A, 2 for the drive */
-static void cmd_log(void)
+//log [first count]: a Bluetooth module loses part of a long recording sent in one go, so it can be fetched in pieces
+static void cmd_log(uint8 argc, char **argv)
 {
+    uint32 first = 0;
+    uint32 count = QCW_MAX_POINTS;
+    uint16 end;
     uint16 i;
     uint16 amps;
     uint8 drive;
@@ -799,14 +832,21 @@ static void cmd_log(void)
     uint32 pulse;
     uint32 wait = qcw_ticks();
 
+    if((argc != 1) && ((argc != 3) || !parse_uint(argv[1], &first) || !parse_uint(argv[2], &count) || (first & 15u)))
+    {
+        put_line("err log, or log first count. first is a multiple of 16");
+        return;
+    }
     qcw_log_hold(1);
     points = qcw.log_points;
     pulse = qcw.log_pulse;
-    for(i = 0; i < points; i++)
+    if(first > points) first = points;
+    end = (count < (points - first)) ? (uint16)(first + count) : points;
+    for(i = (uint16)first; i < end; i++)
     {
         if((i & 15) == 0)
         {
-            if(i) end_line();
+            if(i > first) end_line();
             while((((tx_wr - tx_rd) & (TX_SIZE - 1)) > (TX_SIZE - 200)) && ((qcw_ticks() - wait) < 15000u)) {}   //the tick empties it
             put_field("D,", i);
             put_char(',');
@@ -819,7 +859,7 @@ static void cmd_log(void)
         put_char(hex_digit(drive>>4));
         put_char(hex_digit(drive & 0x0F));
     }
-    if(points) end_line();
+    if(end > first) end_line();
     qcw_log_hold(0);
     put_field("ok ", pulse);
     put_field(" ", points);
@@ -865,6 +905,7 @@ static void execute(char *s)
     else if(str_eq(argv[0], "rep") && (argc <= 2))  cmd_rep(argc, argv);
     else if(str_eq(argv[0], "run") && (argc <= 2))  cmd_run(argc, argv);
     else if(str_eq(argv[0], "telem"))               cmd_telem(argc, argv);
+    else if(str_eq(argv[0], "log"))                 cmd_log(argc, argv);
     else if(str_eq(argv[0], "echo") && (argc == 2) && (argv[1][0] == '0' || argv[1][0] == '1') && (argv[1][1] == 0))
     {
         echo = (argv[1][0] == '1');
@@ -887,7 +928,6 @@ static void execute(char *s)
         put_line("ok");
     }
     else if(str_eq(argv[0], "save"))                cmd_save();
-    else if(str_eq(argv[0], "log"))                 cmd_log();
     else if(str_eq(argv[0], "ver"))                 cmd_version();
     else if(str_eq(argv[0], "clear"))
     {

@@ -7,6 +7,14 @@
 #define DAC_VOLTS_PER_STEP 0.016
 #define R_BURDEN 3.3
 
+/* Delays in the hardware, in PWM clocks. Measured with a scope on 2026-12-31, 250 to 400V bus, 360 to 580kHz.
+FB_capture stands still while it is being reset. Its period makes up for 10 clocks of that, but it is about 16, so
+pwm_top - fb_filter_out is 6 clocks less than half a period. fb_filter_out itself also decides when the bridge switches,
+and lead_time and drive_delay have been set with it the way it is, so it is only put right where the half period is used.
+The bridge stays on 2.5 clocks longer than the on-time that PWMB is given. */
+#define FB_LOST_CLKS        6u
+#define BRIDGE_EXTRA_CLKS   2.5f
+
 typedef struct
 {
     uint8 max_tr_cl_dac_val;

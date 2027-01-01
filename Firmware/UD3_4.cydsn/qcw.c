@@ -5,6 +5,7 @@
 #include <device.h>
 #include "UD3config.h"
 #include "UART1.h"
+#include "ZCDtoPWM.h"
 #include "interrupter.h"
 #include "charging.h"
 #include "console.h"
@@ -42,6 +43,14 @@ static uint32 log_scale;                //0.1A per count, x65536
 static uint16 start_n;                  //ticks
 static uint16 start_fit_to;             //ticks
 static uint8  start_hits;
+
+/* Lowest frequency, see freq_check() */
+#define FREQ_TICKS          3           //ticks in a row that have to be too slow
+#define FREQ_CLKS           320000u     //PWM clocks in half a period, times the frequency in Hz*100: CPU_CLK_FREQ/200
+static uint16 freq_half[FREQ_TICKS];    //half periods of the last ticks, PWM clocks
+static uint8  freq_n;
+static uint16 freq_longest;
+
 static float  fit_n;                    //sums for the line, current in 0.1A and drive in counts of bus_filt
 static float  fit_i;
 static float  fit_v;
@@ -212,6 +221,48 @@ static uint8 start_check(uint16 amps, int32 drive)
     return (start_hits >= START_CONFIRM);
 }
 
+/* ---- lowest frequency ----
+
+After a spark has hit ground, the arc loads the coil more and more and the frequency slides down. With enough load there
+is no frequency left at which the current is in phase, and the bridge loses track of it: bursts of extra switching and
+current spikes. Measured on 2026-12-31: 486kHz right after the strike, 330kHz when it went wrong. A long spark that hits
+nothing lowers the frequency too, but less. So below min_freq the pulse is over.
+
+Only during the ramp, once per tick. The half period is the one that the phase shift works with, an average of four. It
+has to be too long FREQ_TICKS times in a row, so that one missed zero crossing does not end a pulse.
+
+Compared with a scope on 2026-12-31: 363.6kHz was really 361.7, and 390.2 was 390.8. */
+
+static void freq_begin(void)
+{
+    freq_n = 0;
+    freq_longest = 0;
+    qcw.freq_point = 0;
+    qcw.freq_low = 0;
+}
+
+//Returns 1 when the pulse has to end
+static uint8 freq_check(void)
+{
+    uint16 half = params.pwm_top - fb_filter_out + FB_LOST_CLKS;     //see ZCDtoPWM.h
+    uint8 i;
+
+    for(i = FREQ_TICKS - 1; i > 0; i--) freq_half[i] = freq_half[i-1];
+    freq_half[0] = half;
+    if(freq_n < FREQ_TICKS) freq_n++;
+    if(freq_n < FREQ_TICKS) return 0;
+    for(i = 1; i < FREQ_TICKS; i++)
+    {
+        if(freq_half[i] < half) half = freq_half[i];    //all of them were at least this long
+    }
+    if(half > freq_longest)
+    {
+        freq_longest = half;
+        qcw.freq_low = (uint16)(FREQ_CLKS/half);
+    }
+    return ((config.min_freq != 0) && (((uint32)half*config.min_freq) > FREQ_CLKS));
+}
+
 //on to the ramp. It takes over at the drive of the moment, because the first points of a ramp may be too low to keep the spark
 static void start_done(int32 drive)
 {
@@ -304,6 +355,11 @@ static void qcw_tick(void)
         {
             end_pulse();
         }
+        else if(freq_check())
+        {
+            qcw.freq_point = point + 1;
+            end_pulse();
+        }
         else
         {
             play_point();
@@ -328,6 +384,7 @@ static void qcw_tick(void)
         qcw.soft_point = 0;
         qcw.start_len = 0;
         qcw.start_result = START_NONE;
+        freq_begin();
         log_n = 0;
         log_total = current.total;
         log_scale = (uint32)(10.0f*65536.0f/current.counts);

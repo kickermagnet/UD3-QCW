@@ -72,6 +72,11 @@ that drive. It allows for the current lagging the bridge more when the on-time i
   between two neighbouring steps so that the average is right (from 4.7)
 - The `start_cycles` at the beginning of a pulse are at full on-time, unless the schematic has START_OSC (see below)
 
+**From 4.12 the drive is closer to what the ramp says.** Before, the UD3 took half a period 6 clocks too short and did not
+know that the bridge stays on 2.5 clocks longer than it is told. On a scope, a ramp point gave up to 25 V too much at the low end with a
+400 V bus, was right around a third of the bus voltage and was about 5% low near the top. Ramps drawn with an older version start
+weaker and end a little stronger. `start_detect` and `start_drive` are in the same volts, so check the start again.
+
 It controls voltage. The primary current still depends on the tuning and the load. In the binary protocol the control box's 255 is all the bus can give, without this compensation.
 
 ## How a pulse starts (from 4.8)
@@ -149,8 +154,26 @@ reacts. Too high a value makes it nervous, too low makes it slow. It measures wi
  The current comes from
 `ct1_ratio` and `ct1_burden`, taking it to be a sine wave.
 
-`log` sends the current and the drive during the last pulse, one point per 100 uS: `D,offset,hex` lines with 5 hex
+`log` or `log first count` (from 4.9, for Bluetooth) sends the current and the drive during the last pulse, one point per 100 uS: `D,offset,hex` lines with 5 hex
 digits per point, 3 for the current in 0.1 A and 2 for the drive (FF = 100% of `ramp_vmax`), the start included, then `ok pulse points`.
+
+## Lowest frequency (from 4.10)
+
+After a spark has hit ground, the arc loads the coil more and more and the frequency slides down. At some point there is
+no frequency left that the bridge can follow. Then it switches in bursts, with spikes in the current. Measured on
+2026-12-31 on the 10:341 ferrite coil: 486 kHz right after the strike, about 330 kHz when it went wrong, 14 mS later.
+
+`min_freq` (x0.1 kHz, 0 = off, the default) ends the pulse when the frequency is below it for 0.3 mS. It works during
+the ramp, not while the UD3 waits for a spark. A repeating run goes on with the next pulse.
+
+- A long spark lowers the frequency too. `status` and the GUI show the lowest frequency of the last pulse: fire the
+  longest spark you want, without a strike, and stay well below what it shows
+- It is measured in whole PWM clocks, so in steps of 4 kHz around 350 kHz and 7 kHz around 480 kHz
+- **4.10 read about 8% too high.** From 4.11 it agrees with a scope to about 1%, and `min_freq` means the real frequency.
+  A `min_freq` that was set with 4.10 has to come down: 3750 becomes 3500, 3600 becomes 3400
+- It has to be at least 0.55 x `start_freq`: the timer can't measure lower than half of `start_freq`. Check it again
+  after changing `start_freq`
+- Too high and every pulse ends 0.3 mS into the ramp. `status` then says so
 
 ## What stops a run
 
@@ -188,7 +211,8 @@ DRSSTC mode is untouched in the binary protocol. The console has its settings bu
   armed, running, pulses, limited, setpoint, and for the last pulse: point where the bus ran out (counted from 1,
   0 = it did not), bus at the start and at the end in 0.1 V, point where the soft current limit stepped in
   (0 = it did not), peak primary current in 0.1 A, points before the ramp began, how the start went (0 = no separate
-  start, 1 = spark, 2 = no spark in time, 3 = lost sync). New fields are added at the end
+  start, 1 = spark, 2 = no spark in time, 3 = lost sync), point where `min_freq` ended the pulse (0 = it did not), lowest
+  frequency during the ramp in 0.1 kHz (0 = there was no ramp). New fields are added at the end
 - A command may end in `*HH`, the CRC-8 (poly 0x07, init 0) of everything before the `*`. After `echo 0`
   the UD3 adds it to all its own lines
 - `rl offset hex` loads ramp points, one byte (01 to FF) per 100 uS. `rc points crc` checks them (CRC-16

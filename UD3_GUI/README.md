@@ -30,6 +30,22 @@ disconnect the scope in RectMon. `python rigol_scope.py IP` checks a scope witho
 example on the primary current, with a level above the noise. If the scope doesn't arm or triggers early, the
 coil doesn't fire.
 
+## Ramp analysis
+The **Ramp analysis** button opens a window that works out what happened during a pulse from a scope capture: drive,
+current, frequency, top voltage, power, energy, spark length and resistance, and core flux, next to the ramp and the
+recording of the UD3. It needs the whole ramp with drive voltage and primary current (Record: **Memory**, 20 MSa/s or
+more if possible). While the window is open it shows each new capture. It also opens old ones, without the coil.
+
+Only voltage, current and frequency are measured. The rest is calculated from the values under **Coil and channels**, so
+choose the right coil first. The shaded bands show what a few percent error in those values does.
+
+- **Spark length** is estimated from the spark's capacitance. Type in the length you measured, or put it in the label of
+  the capture (81" strike), and the scale comes from that
+- **Keep for comparison** leaves the curves as dotted lines behind the next capture
+- **Export** saves `analysis.csv`, `analysis.json` and `analysis.png` in the folder of the capture
+- Your coil values are saved in `coils.json`
+- `python ramp_analysis.py FOLDER "COIL"` prints the numbers without the GUI
+
 ## Logs
 `UD3_logs` in your user folder, one folder per connection: `telemetry.csv`, `shots.jsonl` (ramp, voltage, settings
 and note of every shot) and `scope\HHMMSS_shot_001\` for each capture.

@@ -73,6 +73,8 @@ typedef struct
     uint16 log_points;      //length of the recording of the last pulse, start_len included
     uint32 log_pulse;       //which pulse that was
     uint32 limited_count;   //pulses cut short by the pulsewidth/duty limiter
+    uint16 freq_point;      //last pulse: where min_freq ended it, in points + 1. 0 = it did not
+    uint16 freq_low;        //last pulse: lowest frequency during the ramp, Hz*100, the way min_freq sees it. 0 = no ramp
 }qcw_struct;
 extern volatile qcw_struct qcw;
 

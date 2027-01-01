@@ -268,6 +268,7 @@ static int32 lim_target_start;          //start_current
 static int32 lim_x;                     //integrator
 static int32 lim_first;
 static int32 lim_zero;                  //ADC result without current
+#define BRIDGE_EXTRA    ((uint32)(BRIDGE_EXTRA_CLKS*65536.0f))  //see ZCDtoPWM.h
 static uint32 on_rest;                  //what is left after rounding the on-time to whole clocks, x65536
 static uint32 extra_rest;               //same for the extra lead
 static uint8 lim_n;
@@ -297,7 +298,7 @@ void ramp_law_init(void)
     law_gain = (uint32)(c*65536.0f);
 
     //angle where the shortest pulse ends, and what moving it by one clock is worth
-    end = 3.14159265f*((float)params.pwmb_start_psb_val - lead)/half;
+    end = 3.14159265f*((float)params.pwmb_start_psb_val + BRIDGE_EXTRA_CLKS - lead)/half;
     k = 32768.0f*(1.0f - cosf(end)/c)/2.0f;
     law_floor = (int32)k;
     k = 32768.0f*(sinf(3.14159265f*lead/half) + sinf(end))*3.14159265f/half/(2.0f*c);
@@ -358,12 +359,14 @@ static void drive_apply(int32 r)
     //One clock is worth 1 to 2% of the bus voltage, which would make steps in the current. Carrying the remainder over to
     //the next time makes the bridge alternate between two values that average out right, faster than the tank can follow
     on = law_lead + on*half + on_rest;
+    on = (on > BRIDGE_EXTRA) ? (on - BRIDGE_EXTRA) : 0;     //the bridge adds this by itself
     on_rest = on & 0xFFFF;
     on >>= 16;
 
     if(on < params.pwmb_start_psb_val) on = params.pwmb_start_psb_val;
     ramp.shift_period = on;
-    if(on > (half - 4)) params.pwmb_psb_val = 4;
+    //So close to half a period that the next switching comes first: full on-time
+    if(on > (half - FB_LOST_CLKS - 4)) params.pwmb_psb_val = 4;
     else params.pwmb_psb_val = params.pwm_top - on;
 }
 
@@ -544,7 +547,7 @@ void ramp_control(void)
 		else
 		{
 			//the bus voltage and the measured period move during the pulse, so this is worked out again every time
-			set_phase_shift(params.pwm_top - fb_filter_out);
+			set_phase_shift(params.pwm_top - fb_filter_out + FB_LOST_CLKS);
 		}
     }
     else//(ramp.modulation_value == 0) //indicates the switching should stop

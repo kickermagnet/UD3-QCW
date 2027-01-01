@@ -53,6 +53,7 @@ void initialize_config(void)
 	defconfig.low_lead 				= 60;
 	defconfig.min_on 				= 15;
 	defconfig.comm_mode 			= COMM_MODE_DEFAULT;
+	defconfig.min_freq 				= 0;	//off
 	uint8 a;
 	for(a = 0; a < NUM_ID_DATABYTE; a++)
 	{

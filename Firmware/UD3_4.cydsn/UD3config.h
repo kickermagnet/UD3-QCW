@@ -21,6 +21,8 @@ This file should hold all the user-configurable parameters for a UD3 board.
 #define VBUS_SET_MAX            400
 #define VBUS_BOOTLOAD_MAX       60  //above this a firmware update is refused
 
+#define MIN_FREQ_MAX            10000   //Hz*100, highest min_freq
+
 #define ext_trig_runs_CW        0   //special test mode where holding the trigger runs the coil in CW mode
 
 //the structure for the user-controlled configuration
@@ -87,6 +89,7 @@ typedef struct
 	uint8 low_lead;			//nSec, extra lead that very low drives may use
 	uint8 min_on;			//15.625nS counts, shortest on-time of the bridge
 	uint8 comm_mode;		//serial protocol to start up with, see COMM_MODE_xxx
+	uint16 min_freq;		//Hz*100, a QCW ramp ends when the bridge runs slower than this. 0 = off
 } ud3cfg;
 ud3cfg config, defconfig;
     

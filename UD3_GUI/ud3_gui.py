@@ -13,8 +13,9 @@ from PySide6.QtCore import Qt, Signal
 from serial.tools import list_ports
 
 from ud3_flash import FlashError, flash, load_cyacd
+from ui_analysis import AnalysisWindow
 from ui_scope import ScopePanel
-from ud3_link import MAX_POINTS, START_LIT, START_LOST, START_MISSED, TICK_MS, UD3Error, UD3Link, ramp_from_breakpoints, switch_legacy_to_console
+from ud3_link import SETTINGS, MAX_POINTS, START_LIT, START_LOST, START_MISSED, TICK_MS, UD3Error, UD3Link, ramp_from_breakpoints, switch_legacy_to_console
 
 BUS_STATUS = ("off", "charging", "ready", "temp 1 fault", "temp 2 fault", "temp 3 fault", "battery high", "battery low")
 MAX_MS = MAX_POINTS * TICK_MS
@@ -274,6 +275,10 @@ class Main(W.QMainWindow):
         self.sig_event.connect(self.on_event)
         self.sig_log.connect(self.on_log)
         self.sig_lost.connect(self.on_lost)
+        self.settings_job = 0
+        self.pulse_tries = [0, 0]       # pulse number, how often its recording was asked for
+        self.pulse_parts = (0, 0, {})   # recording that is still incomplete: pulse number, points, {first point: data}
+        self.pulse_progress = [0, 0]    # pieces of it so far, and how often no new one came
         self.sig_done.connect(lambda callback, reply: callback(reply))
         self.sig_connected.connect(self.on_connected)
         self.sig_flash.connect(self.on_flash_progress)
@@ -283,6 +288,8 @@ class Main(W.QMainWindow):
         self.legacy_action.triggered.connect(self.connect_from_legacy)
         self.firmware_action = self.menuBar().addMenu("Firmware").addAction("Update UD3 firmware...")
         self.firmware_action.triggered.connect(self.update_firmware)
+        self.analysis = None        # the window, made when it is first needed
+        self.menuBar().addMenu("Analysis").addAction("Ramp analysis").triggered.connect(self.show_analysis)
 
         shortcut = QtGui.QShortcut(QtGui.QKeySequence(Qt.Key_Escape), self, context=Qt.ApplicationShortcut)
         shortcut.activated.connect(self.estop)
@@ -306,6 +313,10 @@ class Main(W.QMainWindow):
         side = W.QVBoxLayout()
         side.addWidget(self._build_bus())
         side.addWidget(self._build_fire())
+        self.analysis_button = self._button("Ramp analysis", self.show_analysis)
+        self.analysis_button.setToolTip("Frequency, top voltage, power and spark length during the pulse, from a scope capture\n"
+                                        "of the whole ramp (Record: Memory). While that window is open it shows each new capture.")
+        side.addWidget(self.analysis_button)
         side.addStretch(1)
         middle.addLayout(side)
         outer.addLayout(middle, 3)
@@ -593,7 +604,7 @@ class Main(W.QMainWindow):
                 text = f"Could not open {name}:\n\n{problem}"
             W.QMessageBox.warning(self, "Not connected", text)
             return
-        self.link_log(f"{name}: connected, {self.link.version}")
+        self.link_log(f"{name}: connected, {self.link.version}, round trip {self.link.round_trip * 1000:.0f} mS")
         self.version_label.setText("Firmware " + self.link.version.split(" points")[0])
         self.config["port"] = name
         save_config(self.config)
@@ -717,11 +728,11 @@ class Main(W.QMainWindow):
 
     # commands -----------------------------------------------------------
 
-    def do(self, command, on_ok=None, timeout=1.0, on_error=None):
+    def do(self, command, on_ok=None, timeout=1.0, on_error=None, background=False, sink=None):
         def finished(future):
             try:
                 reply = future.result()
-                text = None if reply.ok else f"{command.split()[0]}: {reply.text}"
+                text = None if reply.ok else f"{(command if isinstance(command, str) else command[0]).split()[0]}: {reply.text}"
             except Exception as e:
                 reply, text = None, str(e)
             if text is None:
@@ -730,7 +741,7 @@ class Main(W.QMainWindow):
             else:
                 self.sig_done.emit(on_error or self.error, text)
 
-        self.link.send(command, timeout).add_done_callback(finished)
+        self.link.send(command, timeout, background, sink).add_done_callback(finished)
 
     def error(self, text):
         self.statusBar().showMessage(text)
@@ -766,7 +777,7 @@ class Main(W.QMainWindow):
             self.error(text)
             self.read_settings()    # put the real value back
 
-        self.do(f"set {name} {box.value():.0f}", lambda r: self.read_settings(), on_error=refused)
+        self.do(f"set {name} {box.value():.0f}", lambda r: self.read_setting(name), on_error=refused)
 
     def set_rep(self):
         self.ramp_changed()
@@ -846,7 +857,19 @@ class Main(W.QMainWindow):
             if self.shot_table.item(row, 0).text() == str(shot):
                 self.shot_table.setItem(row, 5, W.QTableWidgetItem(text))
 
+    def show_analysis(self):
+        if self.analysis is None:
+            self.analysis = AnalysisWindow(self.config, lambda: save_config(self.config), LOG_ROOT)
+        first = not self.analysis.isVisible()
+        self.analysis.show()
+        self.analysis.raise_()
+        self.analysis.activateWindow()
+        if first and self.scope.last_dir and self.analysis.capture is None:
+            self.analysis.open_folder(self.scope.last_dir)
+
     def scope_captured(self, result):
+        if self.analysis and not result.get("png_only"):
+            self.analysis.captured(result["dir"])
         if result.get("shot"):
             self.show_scope_result(result["shot"], Path(result["dir"]).name)
 
@@ -867,16 +890,13 @@ class Main(W.QMainWindow):
             return
         commands = self.link.ramp_commands(ramp)
 
-        def step(_reply=None):
-            if commands:
-                self.do(commands.pop(0), step)
-            else:
-                self.sent_ramp = ramp
-                self.ramp_changed()
-                if then:
-                    then()
+        def done(_reply):
+            self.sent_ramp = ramp
+            self.ramp_changed()
+            if then:
+                then()
 
-        step()
+        self.do(commands[:-1], lambda _reply: self.do(commands[-1], done))
 
     def send_ramp(self):
         try:
@@ -903,11 +923,67 @@ class Main(W.QMainWindow):
     # settings -----------------------------------------------------------
 
     def read_settings(self):
-        self.do("get", self.show_settings)
+        """All of them in one go over a cable. Over Bluetooth a few at a time, so that other commands get a turn too, and
+        until every one has arrived."""
+        link = self.link
+        found = {}
+        self.settings_job += 1          # a newer one replaces this
+        job = self.settings_job
 
-    def show_settings(self, reply):
-        self.settings = {}
-        for line in reply.lines:
+        def missing():
+            return [name for name in SETTINGS if name not in found]
+
+        def add(lines):
+            for line in lines:
+                if line.startswith("P,") and line.count(",") >= 6:
+                    found[line.split(",")[1]] = line
+
+        def show():
+            order = [name for name in SETTINGS if name in found] + [name for name in found if name not in SETTINGS]
+            self.show_settings([found[name] for name in order])
+
+        def ask(useless=0):
+            """useless: how many times in a row nothing new came back"""
+            names = missing()
+            if job != self.settings_job or not link.connected:
+                return
+            if not names:
+                show()
+                return
+            if useless >= 8:
+                show()
+                self.error(f"{len(names)} settings did not get through: {', '.join(names)}")
+                return
+            k = useless % len(names)        # don't get stuck on one that this firmware may not have
+            names = (names[k:] + names[:k])[:1 if useless else 4]
+            sink = []
+
+            def done(_):
+                before = len(found)
+                add(line for _, line in sink)
+                if len(found) // 10 != before // 10:
+                    show()
+                ask(0 if len(found) > before else useless + 1)
+
+            self.do([f"get {name}" for name in names], done, timeout=0.5, on_error=done, background=True, sink=sink)
+
+        def got(reply):
+            add(reply.lines)
+            ask()
+
+        if link.slow:
+            ask()
+        else:
+            self.do("get", got, timeout=2.0, on_error=lambda text: ask())
+
+    def read_setting(self, name):
+        """After a change: only the one."""
+        self.do(f"get {name}", lambda reply: self.show_settings(reply.lines, True), on_error=lambda text: self.read_settings())
+
+    def show_settings(self, lines, keep=False):
+        if not keep:
+            self.settings = {}
+        for line in lines:
             parts = line.split(",", 6)
             if len(parts) == 7 and parts[0] == "P":
                 _, name, value, low, high, saved, text = parts
@@ -939,7 +1015,7 @@ class Main(W.QMainWindow):
             self.error(text)
             self.read_settings()    # put the real value back
 
-        self.do(f"set {name} {''.join(item.text().split()) or '?'}", lambda r: self.read_settings(), on_error=refused)
+        self.do(f"set {name} {''.join(item.text().split()) or '?'}", lambda r: self.read_setting(name), on_error=refused)
 
     def save_settings(self):
         self.do("save", lambda r: self.read_settings(), timeout=10)
@@ -964,7 +1040,7 @@ class Main(W.QMainWindow):
         duty = length * rep / 10
         text = f"{length:.1f} mS at {rep:.1f} Hz is {duty:.1f}% duty"
         bad = False
-        if "max_qcw_duty" in self.settings:
+        if "max_qcw_duty" in self.settings and "max_qcw_pw" in self.settings:
             max_duty = self.settings["max_qcw_duty"]["value"] / 10
             max_ms = self.settings["max_qcw_pw"]["value"] / 100
             text += f" (limits {max_ms:.0f} mS, {max_duty:.0f}%)"
@@ -1039,6 +1115,8 @@ class Main(W.QMainWindow):
             text += f"\nLast pulse: bus {t['bus_start'] / 10:.1f} to {t['bus_end'] / 10:.1f} V"
             if t["sat_point"]:
                 text += f", too low from {(t['sat_point'] - 1) * TICK_MS:.1f} mS"
+        if t["pulses"] and self.link.slow and self.link.firmware < (4, 9):
+            text += "\nNo recordings over Bluetooth: that needs firmware 4.9"
         if t["pulses"] and "i_peak" in t:
             text += f"\nPeak {t['i_peak'] / 10:.0f} A"
             if t["soft_point"]:
@@ -1049,6 +1127,10 @@ class Main(W.QMainWindow):
                 START_MISSED: "No spark seen in {:.1f} mS",
                 START_LOST: "Lost sync with the current, pulse ended",
             }.get(t["start_result"], "").format(t["start_len"] * TICK_MS)
+        if t["pulses"] and t.get("freq_low"):
+            text += f"\nLowest frequency {t['freq_low'] / 10:.0f} kHz"
+            if t["freq_point"]:
+                text += f", pulse ended by min_freq at {(t['freq_point'] - 1) * TICK_MS:.1f} mS"
         self.pulse_label.setText(text)
         self.fetch_pulse(t)
         # only while the plot still shows the ramp that was played
@@ -1070,14 +1152,50 @@ class Main(W.QMainWindow):
         now = time.monotonic()
         if "i_peak" not in t or t["pulses"] in (0, self.pulse_shown) or now < self.pulse_wait or self.connecting:
             return
+        if self.link.slow and self.link.firmware < (4, 9):
+            return                      # can't be had in pieces, and in one go it doesn't get through
         self.pulse_wait = now + 5       # one at a time, but don't wait forever for a lost answer
+        if self.pulse_tries[0] != t["pulses"]:
+            self.pulse_tries = [t["pulses"], 0]
+        self.pulse_tries[1] += 1
+        pieces = self.link.slow
+        if self.pulse_tries[1] > (10 if pieces else 4):     # don't keep a bad link busy with it
+            self.pulse_shown = t["pulses"]
+            self.error(f"The recording of pulse {t['pulses']} did not get through")
+            return
 
-        def got(reply):
-            self.pulse_wait = time.monotonic() + 0.3
+        def got(reply, sink=None):
+            self.pulse_wait = time.monotonic() + (0 if pieces else 0.3)
             try:
-                number, points = map(int, reply.text.split())
-                data = "".join(line.split(",")[2] for line in reply.lines if line.startswith("D,"))
+                if sink is None:
+                    sink = [(reply.text, line) for line in reply.lines]
+                for answer, line in sink:
+                    if not answer or not line.startswith("D,"):
+                        continue
+                    if self.pulse_parts[:2] != (*map(int, answer.split()),):
+                        self.pulse_parts = (*map(int, answer.split()), {})
+                    # keep the good lines, so a damaged one only costs another round
+                    _, first, text = line.split(",")
+                    self.pulse_parts[2][int(first)] = text
+                number, points, parts = self.pulse_parts
+                if not points:
+                    return
+                data = "".join(parts.get(i, "") for i in range(0, points, 16))
                 if len(data) != points * 5:
+                    if pieces:
+                        self.pulse_wait = time.monotonic() + 5
+                        missing = [i for i in range(0, points, 16) if i not in parts]
+                        if not missing or len(parts) == self.pulse_progress[0]:
+                            self.pulse_progress[1] += 1
+                            if not missing or self.pulse_progress[1] > 8:
+                                self.pulse_wait = time.monotonic() + 0.3
+                                self.pulse_progress = [0, 0]
+                                return
+                        else:
+                            self.pulse_progress = [len(parts), 0]
+                        sink = []
+                        self.do([f"log {i} 16" for i in missing[:4]], lambda _: got(None, sink), timeout=0.5,
+                                on_error=lambda _: got(None, sink), background=True, sink=sink)
                     return
                 amps = [int(data[i:i + 3], 16) / 10 for i in range(0, len(data), 5)]
                 drive = [round(int(data[i:i + 2], 16) / 2.55, 1) for i in range(3, len(data), 5)]
@@ -1092,9 +1210,14 @@ class Main(W.QMainWindow):
                 used = {name: self.settings[name]["value"] for name in ("ramp_vmax", "soft_current", "start_current") if name in self.settings}
                 if number == t["pulses"] and "start_len" in t:
                     used.update(start_len=t["start_len"], start_result=t["start_result"])
+                if number == t["pulses"] and "freq_low" in t:
+                    used.update(freq_low=t["freq_low"], freq_point=t["freq_point"])
                 self.log.pulse({"pulse": number, **used, "tick_ms": TICK_MS, "amps": amps, "drive": drive})
 
-        self.do("log", got, timeout=2.0, on_error=lambda text: None)
+        def lost(text):
+            self.pulse_wait = time.monotonic() + 0.3
+
+        self.do("log 0 16" if pieces else "log", got, timeout=2.0, on_error=lost, background=True)
 
     def on_event(self, text):
         self.statusBar().showMessage(f"UD3: {text}")
@@ -1163,6 +1286,8 @@ class Main(W.QMainWindow):
             return
         self.link.close()
         self.scope.shutdown()
+        if self.analysis:
+            self.analysis.close()
         self.config["geometry"] = bytes(self.saveGeometry().toBase64()).decode()
         self.config["window_state"] = bytes(self.saveState().toBase64()).decode()
         save_config(self.config)
